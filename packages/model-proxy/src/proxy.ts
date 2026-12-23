@@ -299,7 +299,8 @@ function requestedOutput(
  * not unspend anything; charging zero would let a run spend without limit. So a successful
  * answer on a billable path is charged what the provider reported only if that report is its
  * final one. Otherwise each part the provider did not settle is charged from the reservation:
- * the estimated input if no input count was seen, and for output the larger of what was
+ * the estimated input if no input count was seen (a zero input reported beside cache tokens is
+ * a count: the whole prompt was cached), and for output the larger of what was
  * reported so far and the most the request allowed. This covers a body with no `usage`, a
  * stream that never reports usage, and a stream cut off (by either side) before its closing
  * report. Cache tokens are charged as reported, with their read and write split, so each is
@@ -318,12 +319,13 @@ function chargeFor(
   if (!billed || (reported !== undefined && final && totalTokens(reported) > 0)) {
     return { usage: reported ?? ZERO_USAGE, usageBasis: "reported" };
   }
+  // Cache tokens come in the same report as the input count, so beside them a zero input is a
+  // count, of a prompt served wholly from cache, and not a missing one.
+  const inputSeen =
+    reported !== undefined && (reported.inputTokens > 0 || reported.cacheTokens > 0);
   return {
     usage: {
-      inputTokens:
-        reported !== undefined && reported.inputTokens > 0
-          ? reported.inputTokens
-          : reservation.estInputTokens,
+      inputTokens: inputSeen ? reported.inputTokens : reservation.estInputTokens,
       outputTokens: Math.max(reported?.outputTokens ?? 0, reservation.maxOutputTokens),
       cacheTokens: reported?.cacheTokens ?? 0,
       ...(reported?.cacheReadTokens !== undefined && { cacheReadTokens: reported.cacheReadTokens }),

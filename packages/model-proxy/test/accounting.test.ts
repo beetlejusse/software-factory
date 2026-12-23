@@ -188,11 +188,11 @@ describe("a successful answer with no usage is charged the reserved worst case",
         cacheWritePerMTok: 1_250_000,
       },
     };
-    const cutOff = (cache: Record<string, number>) =>
+    const cutOff = (cache: Record<string, number>, inputTokens = 7) =>
       harness(
         () =>
           sseResponse([
-            `event: message_start\n${data({ type: "message_start", message: { usage: { input_tokens: 7, output_tokens: 1, ...cache } } })}`,
+            `event: message_start\n${data({ type: "message_start", message: { usage: { input_tokens: inputTokens, output_tokens: 1, ...cache } } })}`,
             `event: content_block_delta\n${data({ type: "content_block_delta", delta: { text: "part of the answer" } })}`,
           ]),
         { prices },
@@ -221,6 +221,18 @@ describe("a successful answer with no usage is charged the reserved worst case",
         usage: { inputTokens: 7, outputTokens: 50, cacheTokens: 1000, cacheWriteTokens: 1000 },
       });
       expect(h.registry.summary("run-1")?.usd).toBeCloseTo(7 + 2 * 50 + 1000 * 1.25);
+    });
+
+    it("so a prompt served wholly from cache isn't also charged its estimated input", async () => {
+      const h = cutOff({ cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 }, 0);
+      const token = await h.registry.issue(grant({ budget }));
+      const res = await h.handler(chat(token, { stream: true }, "/anthropic/v1/messages"));
+      await res.text();
+      expect(h.records.at(-1)).toMatchObject({
+        usageBasis: "reserved",
+        usage: { inputTokens: 0, outputTokens: 50, cacheTokens: 1000, cacheReadTokens: 1000 },
+      });
+      expect(h.registry.summary("run-1")?.usd).toBeCloseTo(2 * 50 + 1000 * 0.1);
     });
   });
 

@@ -357,6 +357,30 @@ describe("a streamed gemini response", () => {
     });
   });
 
+  it("charged from the reservation bills no ordinary input for a wholly cached prompt", async () => {
+    const token = await registry.issue(grant());
+    upstream.respond((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(
+        chunk({
+          usageMetadata: {
+            promptTokenCount: 1000,
+            cachedContentTokenCount: 1000,
+            candidatesTokenCount: 3,
+          },
+        }),
+      );
+    });
+    const res = await generate(token, MODEL, "streamGenerateContent", {
+      generationConfig: { maxOutputTokens: 64 },
+    });
+    await res.text();
+    expect(records.at(-1)).toMatchObject({
+      usageBasis: "reserved",
+      usage: { inputTokens: 0, outputTokens: 64, cacheTokens: 1000, cacheReadTokens: 1000 },
+    });
+  });
+
   it("stays unsettled when no chunk ever reports a finish reason", () => {
     const t = new SseUsageTracker("gemini");
     t.push(new TextEncoder().encode(chunk({ usageMetadata: { promptTokenCount: 5 } })));
