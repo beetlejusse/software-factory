@@ -15,6 +15,7 @@ import { parseDiffLineComments, validateRef } from "@agentrail/contracts";
 import { parseGlobs } from "@agentrail/gates";
 import { isTemplate, renderTemplate, UNKNOWN_CHANGE } from "../cel.ts";
 import type { ApprovalOpened, ApprovalState } from "../contract.ts";
+import { loopOutput } from "../loop.ts";
 import {
   type ApprovalRecord,
   type ArtifactRecord,
@@ -128,7 +129,10 @@ function personFirst(
   const from = list.findIndex((s) => s.id === stageId);
   for (const st of list.slice(from + 1)) {
     if (st.kind !== "effect" || !guarded.includes(st.effector)) continue;
-    const name = st.input ?? bindsTo[0]?.name;
+    // By the artifact the input resolves to, as `startEffect` looks it up: `search.best` is a
+    // version of `change`.
+    const name =
+      st.input === undefined ? bindsTo[0]?.name : (loopOutput(m.s, st.input)?.name ?? st.input);
     if (name !== undefined && bindsTo.some((b) => b.name === name))
       return { effector: st.effector, name };
   }

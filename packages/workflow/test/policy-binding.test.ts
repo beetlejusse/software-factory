@@ -196,6 +196,103 @@ describe("an effector the policy guards needs a person's approval (H2)", () => {
   });
 });
 
+describe("a guarded effector applying a loop's best (H2)", () => {
+  /** A search loop picks one `change`; both effects name it as `search.best`. */
+  const searchThenMerge = (fanoutGates: string[] = []) =>
+    workflow("acme.search", {
+      defaults: { limits: { max_cost_usd: 5, max_hours: 1 } },
+      gates: { secrets: { kind: "builtin.secret_scan", enforcement: "hard_mandatory" } },
+      artifacts: { triage: { type: "factory/triage" }, change: { type: "git/change" } },
+      stages: [
+        { id: "triage", kind: "agent", outputs: ["triage"] },
+        {
+          id: "search",
+          kind: "loop",
+          max_iterations: 2,
+          until: "search.generation >= 2",
+          body: [
+            {
+              id: "generate",
+              kind: "fanout",
+              width: 2,
+              stage: {
+                kind: "agent",
+                agent: "implement",
+                permissions: "workspace_write",
+                outputs: ["change"],
+              },
+              select: { strategy: "best_by", by: "-diff.lines" },
+              ...(fanoutGates.length > 0 && { gates: fanoutGates }),
+            },
+          ],
+        },
+        { id: "review", kind: "approval", policy: "review" },
+        {
+          id: "open_pr",
+          kind: "effect",
+          effector: "github.open_pull_request",
+          input: "search.best",
+        },
+        {
+          id: "merge",
+          kind: "effect",
+          effector: "github.merge_pull_request",
+          input: "search.best",
+        },
+      ],
+      approvals: {
+        review: {
+          approvers: { resolver: "codeowners" },
+          count: 1,
+          exclude: ["requester", "run_initiator", "agent", "last_pusher"],
+          binds_to: "change",
+        },
+      },
+      autonomy: { mode: "auto", scope: { tiers: ["low"] } },
+    });
+
+  it("compiles as approved first, keeps the approval for a person, and merges after one approves", async () => {
+    const factory = await compile([searchThenMerge()], {
+      floors: { approvals: { before_effectors: ["github.merge_pull_request"] } },
+    });
+    const t = await setup({
+      factory,
+      approvals: simpleApprovalPolicies({ autoApprove: true, approvers: [reviewer] }),
+      ...autoSetupOptions(),
+    });
+    const runId = await t.submit({ workflow: "acme.search" });
+    await t.drain();
+    expect((await t.view(runId)).status).toBe("awaiting_approval");
+    expect((await t.types(runId)).includes("approval.auto_approved")).toBe(false);
+    expect(vetoesOf(await t.events(runId)).join(" ")).toContain(
+      "team policy v4 lets github.merge_pull_request run only after a person approves change",
+    );
+    expect((await t.decide(runId, "approve", reviewer)).ok).toBe(true);
+    await t.drain();
+    const best = (await t.view(runId)).loopResults?.search?.best?.hash;
+    expect(best).toBeDefined();
+    const merges = t.effectors.calls.filter((c) => c.effect === "github.merge_pull_request");
+    expect(merges.map((c) => c.artifactHash)).toEqual([best]);
+    expect((await t.view(runId)).status).toBe("succeeded");
+  });
+
+  it("is refused when no required gate checks the change the loop selects, and runs when its fanout does", async () => {
+    await expect(compile([searchThenMerge()], SECRET_SCAN_REQUIRED)).rejects.toThrow(
+      "stage merge applies change, which no builtin.secret_scan gate checks first",
+    );
+    const factory = await compile([searchThenMerge(["secrets"])], SECRET_SCAN_REQUIRED);
+    const t = await setup({ factory, specsFrom: "acme.search" });
+    const runId = await t.submit({ workflow: "acme.search" });
+    await t.drain();
+    expect((await t.decide(runId, "approve", reviewer)).ok).toBe(true);
+    await t.drain();
+    expect((await t.view(runId)).status, lastDetail(await t.events(runId))).toBe("succeeded");
+    expect(t.effectors.calls.filter((c) => c.effect === "github.merge_pull_request")).toHaveLength(
+      1,
+    );
+  });
+});
+
 // ─── H3 ─────────────────────────────────────────────────────────────────────────────────────
 
 /** Two changes; the review binds the earlier one (or both); autonomy may approve it. */

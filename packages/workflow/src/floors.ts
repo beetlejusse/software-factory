@@ -233,6 +233,26 @@ function templatedPolicies(
 const bindsOf = (policy: ApprovalPolicySpec | undefined): string[] =>
   policy === undefined ? [] : Array.isArray(policy.binds_to) ? policy.binds_to : [policy.binds_to];
 
+/**
+ * The declared artifact an input names. `<loop>.best` is a version of the artifact the loop
+ * selects: its body fanout's output, or its body's output when it has no fanout. A loop that
+ * could select more than one keeps `best`, which no approval binds and no stage produces.
+ */
+function artifactOf(stages: readonly Stage[], ref: string): string {
+  const dot = ref.lastIndexOf(".");
+  if (dot < 0) return ref;
+  const name = ref.slice(dot + 1);
+  const loop = stages.find((s) => s.kind === "loop" && s.id === ref.slice(0, dot));
+  if (name !== "best" || loop?.kind !== "loop") return name;
+  const fanout = loop.body.find((s) => s.kind === "fanout");
+  const outputs = new Set(
+    fanout?.kind === "fanout"
+      ? fanout.stage.outputs
+      : loop.body.flatMap((s) => (s.kind === "agent" ? s.outputs : [])),
+  );
+  return outputs.size === 1 ? ([...outputs][0] as string) : name;
+}
+
 /** The artifact an effect stage applies, as the decider picks it (`startEffect`). */
 function appliedBy(
   stages: readonly Stage[],
@@ -240,8 +260,7 @@ function appliedBy(
   approvals: Readonly<Record<string, ApprovalPolicySpec>>,
 ): string {
   const stage = stages[index];
-  if (stage?.kind === "effect" && stage.input !== undefined)
-    return stage.input.split(".").pop() as string;
+  if (stage?.kind === "effect" && stage.input !== undefined) return artifactOf(stages, stage.input);
   for (let i = index - 1; i >= 0; i--) {
     const s = stages[i];
     if (s?.kind !== "approval") continue;
@@ -323,7 +342,7 @@ export function applyFloors(input: FloorInput): FloorOutput {
             s.when === undefined &&
             (s.input === undefined
               ? changes.length === 1
-              : (s.input.split(".").pop() as string) === applied) &&
+              : artifactOf(input.stages, s.input) === applied) &&
             kindsOf(s.gates).has(floor.kind),
         );
         if (byProducers || byGateStage) continue;
